@@ -1,0 +1,55 @@
+{
+  "name": "fast-flow-mcp",
+  "version": "0.1.0",
+  "description": "Fast, lean local MCP server for Google Flow using in-page JS, instant CDP text input, SHA-256 upload deduplication, and concurrent job queueing",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "fast-flow-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/maximhar/fast-flow-mcp.git"
+  },
+  "homepage": "https://github.com/maximhar/fast-flow-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/maximhar/fast-flow-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "google-flow",
+    "veo",
+    "omni",
+    "video-generation",
+    "image-generation",
+    "playwright",
+    "cdp"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "start": "node dist/index.js",
+    "setup": "node dist/index.js setup",
+    "login": "node dist/index.js login",
+    "cli": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "playwright-core": "^1.63.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.2",
+    "typescript": "^5.8.2"
+  }
+}
