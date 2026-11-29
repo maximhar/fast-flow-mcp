@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 
 export const FLOW_URL = "https://flow.google.com/";
 const FLOW_HOSTS = /^https:\/\/(flow\.google\.com|labs\.google\/fx)/;
@@ -28,6 +28,7 @@ function resolveOutputRoot(): string {
 }
 
 export const PROFILE_DIR = resolveProfileDir();
+export const DOWNLOAD_DIR = join(HOME_DIR, "downloads");
 export const OUTPUT_ROOT = resolveOutputRoot();
 export const CDP_PORT = Number(process.env.FLOW_CDP_PORT ?? process.env.FLOW_MCP_CDP_PORT ?? 9333);
 const CDP_URL = `http://127.0.0.1:${CDP_PORT}`;
@@ -75,9 +76,29 @@ export async function cdpUp(): Promise<boolean> {
   }
 }
 
+// Chrome only reads Preferences at startup (and rewrites them on exit), so this runs before every launch.
+// Never prompt "Save As": even when no DevTools download override is active (e.g. between MCP connections),
+// downloads land silently in DOWNLOAD_DIR, where the fallback poller looks for them.
+function enforceDownloadPrefs(): void {
+  const file = join(PROFILE_DIR, "Default", "Preferences");
+  try {
+    mkdirSync(join(PROFILE_DIR, "Default"), { recursive: true });
+    const prefs = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+    prefs.download = { ...prefs.download, prompt_for_download: false, default_directory: DOWNLOAD_DIR, directory_upgrade: true };
+    prefs.savefile = { ...prefs.savefile, default_directory: DOWNLOAD_DIR };
+    prefs.profile ??= {};
+    prefs.profile.default_content_setting_values = { ...prefs.profile.default_content_setting_values, automatic_downloads: 1 };
+    writeFileSync(file, JSON.stringify(prefs));
+  } catch (err) {
+    console.error(`[fast-flow] Could not set download preferences in ${file}: ${err}`);
+  }
+}
+
 export async function launchChrome(): Promise<void> {
   const chromePath = chromeExecutable();
   mkdirSync(PROFILE_DIR, { recursive: true });
+  mkdirSync(DOWNLOAD_DIR, { recursive: true });
+  enforceDownloadPrefs();
   const child = spawn(
     chromePath,
     [
@@ -99,6 +120,28 @@ export async function launchChrome(): Promise<void> {
 
 let browser: Browser | null = null;
 let cachedPage: Page | null = null;
+let downloadSession: Promise<CDPSession> | null = null;
+
+// One browser-target CDP session per connection, never detached while connected.
+// Chrome resets Browser.setDownloadBehavior to "default" when the session that set it detaches,
+// so short-lived per-download sessions let a later download fall back to Chrome's own
+// Save As / ~/Downloads handling. Browser-target scope also covers new tabs and popups.
+export async function getDownloadSession(): Promise<CDPSession> {
+  const b = await getBrowser();
+  downloadSession ??= b.newBrowserCDPSession();
+  const session = await downloadSession.catch((err) => {
+    downloadSession = null;
+    throw err;
+  });
+  mkdirSync(DOWNLOAD_DIR, { recursive: true });
+  // Re-assert every time: another client (a second MCP process) detaching resets the behavior too.
+  await session.send("Browser.setDownloadBehavior", {
+    behavior: "allowAndName",
+    downloadPath: DOWNLOAD_DIR,
+    eventsEnabled: true,
+  });
+  return session;
+}
 
 export async function getBrowser(): Promise<Browser> {
   if (browser?.isConnected()) return browser;
@@ -109,6 +152,7 @@ export async function getBrowser(): Promise<Browser> {
   browser.on("disconnected", () => {
     browser = null;
     cachedPage = null;
+    downloadSession = null;
   });
   return browser;
 }
@@ -147,6 +191,7 @@ export async function getFlowPage(): Promise<Page> {
 
 export async function closeBrowser(): Promise<void> {
   cachedPage = null;
+  downloadSession = null;
   if (browser?.isConnected()) {
     await browser.close().catch(() => {});
   }

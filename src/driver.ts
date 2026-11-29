@@ -1,8 +1,8 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import type { Locator, Page } from "playwright-core";
-import { HOME_DIR, getFlowPage, inEnglish } from "./chrome.js";
+import { DOWNLOAD_DIR, getDownloadSession, getFlowPage, inEnglish } from "./chrome.js";
 import { UploadCache, extensionOf, extractVideoFrame, isVideoPath, moveFile, sha256Short, unpackTakes } from "./files.js";
 
 export type MediaKind = "image" | "video";
@@ -54,7 +54,6 @@ export const LATEST_IMAGE_MODEL = "latest";
 const LEGACY_IMAGE_MODEL = /^\s*(nano banana( 2)?|latest)?\s*$/i;
 const ASSET_PREFIX = "asset:";
 const POLICY_RE = /polic|violat|prominent|safety|not allowed|guideline/i;
-const DOWNLOAD_DIR = join(HOME_DIR, "downloads");
 const SYSTEM_DOWNLOADS = join(homedir(), "Downloads");
 
 const uploadCache = new UploadCache();
@@ -879,6 +878,9 @@ async function pollFallbackDownload(before: Set<string>, timeoutMs: number): Pro
   throw new Error("Flow started the download but no file arrived.");
 }
 
+// Download GUIDs already owned by a waiter, so concurrent downloads never steal each other's file.
+const claimedDownloads = new Set<string>();
+
 // Event-driven download via CDP Browser.downloadWillBegin + Browser.downloadProgress.
 // Calls `onStarted` as soon as the download begins so uiLock can be released while large files stream.
 export async function downloadTileFast(
@@ -888,8 +890,9 @@ export async function downloadTileFast(
   quality: DownloadQuality = "original",
   onStarted?: () => void,
 ): Promise<string[]> {
-  mkdirSync(DOWNLOAD_DIR, { recursive: true });
-  const cdp = await page.context().newCDPSession(page);
+  // Shared browser-target session: (re)asserts allowAndName into DOWNLOAD_DIR and is never detached here,
+  // so Chrome can never fall back to its own Save As dialog mid-download.
+  const cdp = await getDownloadSession();
   let released = false;
   const releaseOnce = () => {
     if (!released) {
@@ -898,37 +901,33 @@ export async function downloadTileFast(
     }
   };
 
+  let targetGuid: string | undefined;
+  let armed = false;
+  let resolveDone!: (filePath: string) => void;
+  let rejectDone!: (err: Error) => void;
+  const cdpDone = new Promise<string>((res, rej) => {
+    resolveDone = res;
+    rejectDone = rej;
+  });
+  const onWillBegin = (ev: { guid: string }) => {
+    if (!armed || targetGuid || claimedDownloads.has(ev.guid)) return;
+    targetGuid = ev.guid;
+    claimedDownloads.add(ev.guid);
+    releaseOnce();
+  };
+  const onProgress = (ev: { guid: string; state: string; filePath?: string }) => {
+    if (!targetGuid || ev.guid !== targetGuid) return;
+    if (ev.state === "completed") {
+      resolveDone(ev.filePath || join(DOWNLOAD_DIR, ev.guid));
+    } else if (ev.state === "canceled") {
+      rejectDone(new Error("Chrome canceled the Flow download."));
+    }
+  };
+  cdp.on("Browser.downloadWillBegin", onWillBegin);
+  cdp.on("Browser.downloadProgress", onProgress);
+
   try {
-    await cdp.send("Browser.setDownloadBehavior", {
-      behavior: "allowAndName",
-      downloadPath: DOWNLOAD_DIR,
-      eventsEnabled: true,
-    });
-
     const beforeFiles = snapshotDownloadFolders();
-    let targetGuid: string | undefined;
-    let resolveDone!: (filePath: string) => void;
-    let rejectDone!: (err: Error) => void;
-    const cdpDone = new Promise<string>((res, rej) => {
-      resolveDone = res;
-      rejectDone = rej;
-    });
-
-    cdp.on("Browser.downloadWillBegin", (ev: { guid: string }) => {
-      if (!targetGuid) {
-        targetGuid = ev.guid;
-        releaseOnce();
-      }
-    });
-
-    cdp.on("Browser.downloadProgress", (ev: { guid: string; state: string; filePath?: string }) => {
-      if (targetGuid && ev.guid !== targetGuid) return;
-      if (ev.state === "completed") {
-        resolveDone(ev.filePath || join(DOWNLOAD_DIR, ev.guid));
-      } else if (ev.state === "canceled") {
-        rejectDone(new Error("Chrome canceled the Flow download."));
-      }
-    });
 
     let lastErr: unknown;
     let menuTriggered = false;
@@ -951,6 +950,7 @@ export async function downloadTileFast(
             .evaluateAll((ms) => ms.map((m) => (m.textContent ?? "").replace(/\s+/g, " ").trim()));
           throw new Error(offered.length ? `Tile menu has no Download item (offered: ${offered.join(" | ")})` : "Tile menu did not open.");
         }
+        armed = true;
         await dlItem.click({ timeout: 5000 });
 
         const original = page.getByRole("menuitem", { name: /original/i }).first();
@@ -1010,7 +1010,9 @@ export async function downloadTileFast(
     return [target];
   } finally {
     releaseOnce();
-    await cdp.detach().catch(() => {});
+    cdp.off("Browser.downloadWillBegin", onWillBegin);
+    cdp.off("Browser.downloadProgress", onProgress);
+    if (targetGuid) claimedDownloads.delete(targetGuid);
   }
 }
 
