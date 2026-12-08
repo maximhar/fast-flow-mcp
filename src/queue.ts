@@ -21,9 +21,12 @@ import {
   setPromptFast,
   snapshotGrid,
   tagNewTopTile,
+  type AspectRatio,
   type DownloadQuality,
   type FlowAsset,
   type MediaKind,
+  type Resolution,
+  type ThinkingLevel,
   type TileSnapshot,
 } from "./driver.js";
 
@@ -34,9 +37,10 @@ export interface SceneInput {
   type: MediaKind;
   max_credits: number;
   duration?: number;
-  resolution?: "360p" | "720p";
+  resolution?: Resolution;
+  thinking_level?: ThinkingLevel;
   model?: string;
-  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
+  aspect_ratio?: AspectRatio;
   variants?: number;
   first_frame?: string;
   first_frame_at?: number;
@@ -389,6 +393,7 @@ export class FlowManager {
           aspect_ratio: s.aspect_ratio,
           duration: s.duration,
           resolution: s.resolution,
+          thinking_level: s.thinking_level,
           variants,
           framesMode,
         });

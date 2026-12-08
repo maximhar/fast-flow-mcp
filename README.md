@@ -109,12 +109,12 @@ For faster cold starts with a local clone, point directly to `node` + `dist/inde
 | Tool | Description |
 |---|---|
 | `flow_status` | Check Chrome session, active project, composer settings, optional `credits_remaining`, and queue state. |
-| `flow_generate` | Queue 1–100 image or video scenes. Supports `first_frame`, `last_frame`, `reference_images`, `chain_previous`, `reference_previous`, `model`, `resolution`, `duration`, `aspect_ratio`, `variants`, `download_quality`, `rename`, and `max_credits`. |
+| `flow_generate` | Queue 1–100 image or video scenes. Supports `first_frame`, `last_frame`, `reference_images`, `chain_previous`, `reference_previous`, `model`, `resolution` (`360p`/`720p` video or `1k`/`2k` Nano Banana 3 image), `thinking_level` (`low`/`medium`/`high`), `duration`, `aspect_ratio` (14 image ratios incl. `21:9`, `3:2`, `4:5`, `8:1`), `variants`, `download_quality` (`original`/`upscaled`/`2k`/`4k`), `rename`, and `max_credits`. |
 | `flow_wait` | Wait up to 40 s for queued/active jobs and return files + per-stage timings (`uiWaitMs`, `submitMs`, `renderMs`, `downloadMs`, `totalMs`). |
 | `flow_cancel` | Cancel a queued job before submission. |
 | `flow_retry` | Re-queue failed or cancelled jobs. |
 | `flow_assets` | Fast-scan the active Flow project grid (`image` / `video` / `scene`). |
-| `flow_download` | Download existing project assets by title prefix (0 credits, original or upscaled). |
+| `flow_download` | Download existing project assets by title prefix (0 credits; `original`, `upscaled`, `2k`, or `4k`). |
 | `flow_new_project` | Create and open a new Google Flow project. |
 
 ---

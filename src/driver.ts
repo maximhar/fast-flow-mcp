@@ -6,7 +6,28 @@ import { DOWNLOAD_DIR, getDownloadSession, getFlowPage, inEnglish } from "./chro
 import { UploadCache, extensionOf, extractVideoFrame, isVideoPath, moveFile, sha256Short, unpackTakes } from "./files.js";
 
 export type MediaKind = "image" | "video";
-export type DownloadQuality = "original" | "upscaled";
+export type DownloadQuality = "original" | "upscaled" | "2k" | "4k";
+export const IMAGE_ASPECT_RATIOS = [
+  "8:1",
+  "4:1",
+  "21:9",
+  "16:9",
+  "3:2",
+  "4:3",
+  "5:4",
+  "1:8",
+  "1:4",
+  "9:16",
+  "2:3",
+  "3:4",
+  "4:5",
+  "1:1",
+] as const;
+export type AspectRatio = (typeof IMAGE_ASPECT_RATIOS)[number];
+export const RESOLUTIONS = ["360p", "720p", "1k", "2k"] as const;
+export type Resolution = (typeof RESOLUTIONS)[number];
+export const THINKING_LEVELS = ["low", "medium", "high"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 export interface FlowState {
   url: string;
@@ -43,9 +64,10 @@ export interface TileSnapshot {
 export interface GenerationSettings {
   type: MediaKind;
   model?: string;
-  aspect_ratio?: "16:9" | "9:16" | "1:1" | "4:3" | "3:4";
+  aspect_ratio?: AspectRatio;
   duration?: number;
-  resolution?: "360p" | "720p";
+  resolution?: Resolution;
+  thinking_level?: ThinkingLevel;
   variants?: number;
   framesMode: boolean;
 }
@@ -296,6 +318,49 @@ async function pickSettingsRadioFast(page: Page, target: string | RegExp): Promi
     .catch(() => {});
 }
 
+async function pickAspectRatioFast(page: Page, aspectRatio: AspectRatio): Promise<void> {
+  const arButton = page.locator('.cdk-overlay-pane:has(.credit-cost-label) button[aria-label^="Aspect ratio"]').first();
+  if (!(await arButton.count())) {
+    // Video mode (and older Flow UI) renders aspect ratios as inline radios.
+    return pickSettingsRadioFast(page, aspectRatio);
+  }
+
+  const currentLabel = ((await arButton.getAttribute("aria-label").catch(() => "")) || (await arButton.innerText().catch(() => ""))).trim();
+  if (new RegExp(`\\b${aspectRatio}\\b`).test(currentLabel)) return;
+
+  await arButton.click({ timeout: 4000 });
+  const items = page.getByRole("menuitemradio");
+  await items.first().waitFor({ state: "visible", timeout: 4000 });
+
+  const pickRes = await page.evaluate((target) => {
+    const els = [...document.querySelectorAll('[role="menuitemradio"]')] as HTMLElement[];
+    const labels = els.map((el) => (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim());
+    const re = new RegExp(`^${target}(?:\\s|$)`);
+    const idx = labels.findIndex((l) => re.test(l));
+    if (idx < 0) return { found: false as const, available: labels };
+    els[idx].click();
+    return { found: true as const, label: labels[idx] };
+  }, aspectRatio);
+
+  if (!pickRes.found) {
+    await page.keyboard.press("Escape").catch(() => {});
+    throw new Error(`Flow has no "${aspectRatio}" aspect ratio option. Available: ${pickRes.available.join(", ")}`);
+  }
+
+  await page
+    .waitForFunction(
+      (expected) => {
+        const btn = document.querySelector('.cdk-overlay-pane button[aria-label^="Aspect ratio"]') as HTMLElement | null;
+        if (!btn) return false;
+        const text = `${btn.getAttribute("aria-label") ?? ""} ${btn.innerText ?? ""}`;
+        return new RegExp(`\\b${expected}\\b`).test(text);
+      },
+      aspectRatio,
+      { timeout: 3000 },
+    )
+    .catch(() => {});
+}
+
 async function pickModelFast(page: Page, model: string): Promise<void> {
   const button = page.getByRole("button", { name: "Select model family" });
   const latest = model === LATEST_IMAGE_MODEL;
@@ -315,14 +380,15 @@ async function pickModelFast(page: Page, model: string): Promise<void> {
     return;
   }
 
+  const pickedFull = names[index].replace(/^[^\w]+/, "").trim() || names[index];
   await items.nth(index).click();
   await page
     .waitForFunction(
       (picked) => {
         const btn = document.querySelector('button[aria-label="Select model family"]') as HTMLElement | null;
-        return Boolean(btn && btn.innerText.replace(/\s+/g, " ").includes(picked));
+        return Boolean(btn && btn.innerText.replace(/\s+/g, " ").toLowerCase().includes(picked.toLowerCase()));
       },
-      names[index].split(" ")[0],
+      pickedFull,
       { timeout: 4000 },
     )
     .catch(() => {});
@@ -439,7 +505,6 @@ export async function applySettingsFast(page: Page, s: GenerationSettings): Prom
   try {
     await pickSettingsRadioFast(page, s.type === "image" ? "Image" : "Video");
     if (s.type === "video") await pickSettingsRadioFast(page, s.framesMode ? "Frames" : "Ingredients");
-    if (s.aspect_ratio) await pickSettingsRadioFast(page, s.aspect_ratio);
 
     const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
     if (model) {
@@ -448,7 +513,15 @@ export async function applySettingsFast(page: Page, s: GenerationSettings): Prom
       await openSettingsFast(page);
     }
 
-    if (s.type === "video" && s.resolution) await pickSettingsRadioFast(page, new RegExp(`^${s.resolution}\\b`, "i"));
+    if (s.aspect_ratio) {
+      await pickAspectRatioFast(page, s.aspect_ratio);
+      await openSettingsFast(page);
+    }
+
+    if (s.resolution) await pickSettingsRadioFast(page, new RegExp(`^${s.resolution}\\b`, "i"));
+    if (s.type === "image" && s.thinking_level) {
+      await pickSettingsRadioFast(page, new RegExp(`^${s.thinking_level}\\b`, "i"));
+    }
     if (s.type === "video" && s.duration !== undefined) await pickDurationFast(page, s.duration);
     await pickSettingsRadioFast(page, `x${s.variants ?? 1}`);
 
@@ -955,11 +1028,22 @@ export async function downloadTileFast(
 
         const original = page.getByRole("menuitem", { name: /original/i }).first();
         if (await original.waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false)) {
-          const upscaled = page
-            .locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])')
-            .filter({ hasText: /upscaled/i })
-            .first();
-          const wanted = quality === "upscaled" && (await upscaled.isVisible().catch(() => false)) ? upscaled : original;
+          const enabledItems = page.locator('[role="menuitem"]:not([aria-disabled="true"]):not([disabled])');
+          let wanted = original;
+          if (quality === "4k") {
+            const fourK = enabledItems.filter({ hasText: /\b4k\b/i }).first();
+            const anyUpscaled = enabledItems.filter({ hasText: /upscaled/i }).last();
+            if (await fourK.isVisible().catch(() => false)) wanted = fourK;
+            else if (await anyUpscaled.isVisible().catch(() => false)) wanted = anyUpscaled;
+          } else if (quality === "2k") {
+            const twoK = enabledItems.filter({ hasText: /\b2k\b/i }).first();
+            const anyUpscaled = enabledItems.filter({ hasText: /upscaled/i }).first();
+            if (await twoK.isVisible().catch(() => false)) wanted = twoK;
+            else if (await anyUpscaled.isVisible().catch(() => false)) wanted = anyUpscaled;
+          } else if (quality === "upscaled") {
+            const upscaled = enabledItems.filter({ hasText: /upscaled/i }).first();
+            if (await upscaled.isVisible().catch(() => false)) wanted = upscaled;
+          }
           await wanted.click();
         }
         menuTriggered = true;
@@ -974,9 +1058,10 @@ export async function downloadTileFast(
     await page.keyboard.press("Escape").catch(() => {});
     await scrollToTopFast(page);
 
-    const timeoutMs = quality === "upscaled" ? 600_000 : 180_000;
+    const isUpscale = quality !== "original";
+    const timeoutMs = isUpscale ? 600_000 : 180_000;
     // Wait up to 2s for downloadWillBegin so we can release uiLock immediately; if upscaling, release immediately too.
-    if (quality === "upscaled") {
+    if (isUpscale) {
       releaseOnce();
     } else {
       await Promise.race([

@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { runCli } from "./cli.js";
+import { IMAGE_ASPECT_RATIOS, RESOLUTIONS, THINKING_LEVELS } from "./driver.js";
 import { FlowManager } from "./queue.js";
 
 // Unified entrypoint: subcommands run the CLI / setup wizard; no args starts the MCP stdio server.
@@ -35,10 +36,20 @@ const sceneSchema = z.object({
   model: z
     .string()
     .optional()
-    .describe("Flow model label, e.g. 'Omni 1.2 Flash', 'Veo 3.1 - Lite', 'Nano Banana Pro'. Images default to newest Nano Banana."),
-  aspect_ratio: z.enum(["16:9", "9:16", "1:1", "4:3", "3:4"]).optional().describe("Video supports 16:9 and 9:16 only."),
+    .describe("Flow model label, e.g. 'Omni 1.2 Flash', 'Veo 3.1 - Lite', 'Nano Banana 3', 'Nano Banana 2.1'. Images default to newest Nano Banana."),
+  aspect_ratio: z
+    .enum(IMAGE_ASPECT_RATIOS)
+    .optional()
+    .describe("Image supports 8:1, 4:1, 21:9, 16:9, 3:2, 4:3, 5:4, 1:8, 1:4, 9:16, 2:3, 3:4, 4:5, 1:1. Video supports 16:9 and 9:16 only."),
   duration: z.number().int().min(3).max(15).optional().describe("Video duration in seconds (Omni 1.2 Flash: 3-15s depending on mode)."),
-  resolution: z.enum(["360p", "720p"]).optional().describe("Video resolution (Omni models)."),
+  resolution: z
+    .enum(RESOLUTIONS)
+    .optional()
+    .describe("Video resolution ('360p'/'720p' for Omni models) or native image resolution ('1k'/'2k' for Nano Banana 3)."),
+  thinking_level: z
+    .enum(THINKING_LEVELS)
+    .optional()
+    .describe("Image only (Nano Banana 3 / 2.1): reasoning depth ('low' = quick, 'medium' = balanced, 'high' = extra thorough)."),
   max_credits: z.number().int().min(0).default(25).describe("Hard credit cap: scene aborts before generating if Flow quotes higher."),
   variants: z.number().int().min(1).max(4).optional().describe("Outputs per prompt (default 1)."),
   first_frame: z
@@ -57,7 +68,10 @@ const sceneSchema = z.object({
     .describe("Up to 3 reference images (local paths or 'asset:<title>'). Cannot be combined with first_frame/last_frame on video."),
   chain_previous: z.boolean().optional().describe("Start this video from the preceding scene's final frame (waits for preceding scene)."),
   reference_previous: z.boolean().optional().describe("Attach the preceding scene's output image as a reference."),
-  download_quality: z.enum(["original", "upscaled"]).optional().describe("'original' (default, fast) or 'upscaled' (1080p video / 2K image, free but slower)."),
+  download_quality: z
+    .enum(["original", "upscaled", "2k", "4k"])
+    .optional()
+    .describe("'original' (default, fast), 'upscaled' (1080p video / 2K image), '2k' (2K image), or '4k' (4K upscaled image)."),
   retries: z.number().int().min(0).max(3).default(1).describe("Auto-retries if Flow reports a transient generation error."),
   on_screen_text: z.boolean().optional().describe("Video only: set true if text/signs should appear; default forbids accidental subtitles."),
   rename: z.boolean().default(true).describe("Rename finished tile in Flow to <project>-<scene-NN> (set false to save ~0.5s per clip)."),
@@ -146,7 +160,7 @@ server.registerTool(
     inputSchema: {
       project: z.string().min(1).describe("Output folder name."),
       assets: z.array(z.string().min(1)).min(1).max(30).describe("Asset titles or prefixes from flow_assets."),
-      quality: z.enum(["original", "upscaled"]).default("original"),
+      quality: z.enum(["original", "upscaled", "2k", "4k"]).default("original"),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
