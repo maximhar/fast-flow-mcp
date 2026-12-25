@@ -10,6 +10,7 @@ import {
   createProjectFast,
   downloadTileFast,
   ensureAgentOffFast,
+  ensureDirectModeFast,
   ensureProjectGridFast,
   getFlowState,
   invalidateUploadCache,
@@ -387,6 +388,7 @@ export class FlowManager {
         const variants = s.variants ?? 1;
 
         job.progress = "configuring";
+        await ensureDirectModeFast(page, s.type, framesMode);
         const cost = await applySettingsFast(page, {
           type: s.type,
           model: s.model,

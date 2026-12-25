@@ -240,6 +240,22 @@ export async function ensureAgentOffFast(page: Page): Promise<void> {
   }
 }
 
+// Flow now opens the composer in agent mode, without a settings button; "/image", "/video" and "/animate" switch it to
+// direct prompting. Older layouts show the settings button at once and need no command.
+export async function ensureDirectModeFast(page: Page, type: MediaKind, framesMode: boolean): Promise<void> {
+  const tour = page.getByRole("button", { name: "Skip", exact: true });
+  if (await tour.isVisible().catch(() => false)) await tour.click({ timeout: 3000 }).catch(() => {});
+  const remove = page.getByRole("button", { name: "Remove command" });
+  if (await remove.isVisible().catch(() => false)) await remove.click({ timeout: 3000 });
+  else if (await settingsTrigger(page).isVisible().catch(() => false)) return;
+
+  const command = type === "image" ? "/image" : framesMode ? "/animate" : "/video";
+  await page.locator("flow-base-prompt-box .ProseMirror").first().click({ timeout: 5000 });
+  await page.keyboard.type("/");
+  await page.getByRole("option", { name: new RegExp(command) }).first().click({ timeout: 5000 });
+  await settingsTrigger(page).waitFor({ state: "visible", timeout: 5000 });
+}
+
 // Clears prompt text AND any lingering Start/End/Ingredient chips from previous jobs in one fast pass.
 export async function clearComposerFast(page: Page): Promise<void> {
   await page.evaluate(() => {
@@ -503,8 +519,11 @@ async function closeSettingsFast(page: Page): Promise<void> {
 export async function applySettingsFast(page: Page, s: GenerationSettings): Promise<number> {
   await openSettingsFast(page);
   try {
-    await pickSettingsRadioFast(page, s.type === "image" ? "Image" : "Video");
-    if (s.type === "video") await pickSettingsRadioFast(page, s.framesMode ? "Frames" : "Ingredients");
+    // In direct prompting the command itself sets the mode, and the popover has no mode choices.
+    if (!(await page.getByRole("button", { name: "Remove command" }).isVisible().catch(() => false))) {
+      await pickSettingsRadioFast(page, s.type === "image" ? "Image" : "Video");
+      if (s.type === "video") await pickSettingsRadioFast(page, s.framesMode ? "Frames" : "Ingredients");
+    }
 
     const model = s.type === "image" && LEGACY_IMAGE_MODEL.test(s.model ?? "") ? LATEST_IMAGE_MODEL : s.model;
     if (model) {
@@ -620,9 +639,15 @@ export async function resolveOrUploadAsset(
     try {
       copyFileSync(filePath, staged);
       await scrollToTopFast(page);
-      await page.getByRole("button", { name: "Add media menu" }).click({ timeout: 5000 });
+      // Older layouts have an "Add media menu" button; now the upload button sits in the prompt box's media picker.
+      const menu = page.getByRole("button", { name: "Add media menu" });
+      const inMenu = await menu.isVisible().catch(() => false);
+      await (inMenu ? menu : page.getByRole("button", { name: "Add ingredients to the prompt box" }).first()).click({ timeout: 5000 });
+      const upload = inMenu
+        ? page.getByRole("menuitem", { name: "Upload", exact: true })
+        : page.locator(".cdk-overlay-pane").getByRole("button", { name: /Upload media/ });
       const chooserPromise = page.waitForEvent("filechooser", { timeout: 10_000 });
-      await page.getByRole("menuitem", { name: "Upload", exact: true }).click({ timeout: 5000 });
+      await upload.click({ timeout: 5000 });
       await (await chooserPromise).setFiles(staged);
 
       // Wait for Flow to finish processing this exact upload (carries data-media-id)
@@ -630,6 +655,11 @@ export async function resolveOrUploadAsset(
       await tile.waitFor({ state: "attached", timeout: 90_000 }).catch(() => {
         throw new Error(`Flow did not finish processing upload "${assetName}" within 90s.`);
       });
+      if (!inMenu && (await upload.isVisible().catch(() => false))) {
+        // The picker stays open after an upload; its opener is a toggle, so close it for the attach step.
+        await page.keyboard.press("Escape").catch(() => {});
+        await upload.waitFor({ state: "hidden", timeout: 3000 }).catch(() => {});
+      }
       const mediaId = await tile.locator("[data-media-id]").first().getAttribute("data-media-id").catch(() => undefined);
       uploadCache.set(projectId, hash, { assetName, mediaId: mediaId ?? undefined, uploadedAt: new Date().toISOString() });
       verifiedUploads.add(sessionKey);
