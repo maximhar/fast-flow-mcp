@@ -1134,7 +1134,11 @@ export async function createProjectFast(title?: string): Promise<{ id: string; u
   const page = await getFlowPage();
   await page.goto(inEnglish("https://flow.google.com/"), { waitUntil: "domcontentloaded" });
   const btn = page.getByRole("button", { name: /new project/i }).first();
-  await btn.waitFor({ state: "visible", timeout: 25_000 }).catch(() => {
+  // The home page opens on "Quick Flows"; "New project" may sit behind its "Projects" tab.
+  const tab = page.getByRole("tab", { name: /projects/i }).first();
+  await btn.or(tab).first().waitFor({ state: "visible", timeout: 25_000 }).catch(() => {});
+  if (!(await btn.isVisible()) && (await tab.isVisible())) await tab.click();
+  await btn.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {
     throw new Error('Flow home page has no "New project" button. Ensure the Flow window is signed in.');
   });
   await btn.click();
